@@ -55,13 +55,17 @@ class LanceArtifactSink:
     def __init__(self, uri: str):
         self.uri = uri
         self._gate: asyncio.Semaphore | None = None
+        self._ds = None  # cached handle; reopened when a ref outruns it
 
     def _store_gate(self) -> asyncio.Semaphore:
         # Building the Arrow table + committing copies the payload once; a burst
-        # of finishing rollouts would multiply that by its concurrency. Two
-        # in-flight stores keep the transient bounded while overlapping IO.
+        # of finishing rollouts would multiply that by its concurrency. The gate
+        # bounds the transient to gate x payload while overlapping IO
+        # (VF_ARTIFACT_SINK_CONCURRENCY to tune).
         if self._gate is None:
-            self._gate = asyncio.Semaphore(2)
+            self._gate = asyncio.Semaphore(
+                int(os.environ.get("VF_ARTIFACT_SINK_CONCURRENCY", "4"))
+            )
         return self._gate
 
     def _schema(self):
@@ -175,22 +179,26 @@ class LanceArtifactSink:
         if not os.path.exists(self.uri):
             try:
                 # Blob columns need format 2.2; the default is still 2.1.
-                lance.write_dataset(table, self.uri, data_storage_version="2.2")
+                self._ds = lance.write_dataset(
+                    table, self.uri, data_storage_version="2.2"
+                )
                 return
             except (OSError, ValueError):
                 pass  # another rollout created it first; fall through to append
-        lance.write_dataset(table, self.uri, mode="append")
+        self._ds = lance.write_dataset(table, self.uri, mode="append")
 
     def _load(self, ref: ArtifactRef) -> bytes:
         import lance
 
-        ds = lance.dataset(self.uri)
         source = ref.source.replace("'", "''")  # sources are paths; quote for SQL
-        hit = ds.to_table(
-            columns=[],
-            filter=(f"collection_id = '{ref.collection_id}' AND source = '{source}'"),
-            with_row_id=True,
-        )
+        filter = f"collection_id = '{ref.collection_id}' AND source = '{source}'"
+        # Serve from the cached handle (appends only ever add rows); a miss
+        # means the ref outran it — reopen at latest exactly once.
+        ds = self._ds if self._ds is not None else lance.dataset(self.uri)
+        hit = ds.to_table(columns=[], filter=filter, with_row_id=True)
+        if hit.num_rows == 0:
+            ds = self._ds = lance.dataset(self.uri)
+            hit = ds.to_table(columns=[], filter=filter, with_row_id=True)
         if hit.num_rows == 0:
             raise KeyError(
                 f"artifact {ref.source!r} (collection {ref.collection_id}) "
