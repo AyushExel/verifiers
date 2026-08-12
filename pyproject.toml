@@ -101,6 +101,11 @@ harbor = [
 modal = [
     "modal>=1.4.0",
 ]
+lance = [
+    # Artifact sink (VF_ARTIFACT_SINK): durable, queryable storage for
+    # collected artifacts on the Lance columnar format.
+    "pylance>=9.0.0",
+]
 notebook = [
     "nest-asyncio>=1.6.0",
 ]

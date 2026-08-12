@@ -32,9 +32,28 @@ class Artifact(BaseModel):
     required: bool = True
 
 
+class ArtifactRef(BaseModel):
+    """Locator for an archive stored in an artifact sink instead of trace state.
+
+    When `VF_ARTIFACT_SINK` is set, `collect` returns these in place of raw tar
+    bytes: rollout state then holds a fixed-size handle per source while the
+    payload lives durably in the sink, inspectable after the run. `restore`
+    resolves refs transparently, one artifact at a time.
+    """
+
+    source: str
+    sink_uri: str
+    collection_id: str
+    size_bytes: int
+    sha256: str
+
+
 async def collect(
-    runtime: Runtime, artifacts: list[Artifact] | None = None
-) -> dict[str, bytes | None]:
+    runtime: Runtime,
+    artifacts: list[Artifact] | None = None,
+    *,
+    trace_id: str | None = None,
+) -> dict[str, bytes | ArtifactRef | None]:
     """Tar the convention dir and every declared path out of `runtime`.
 
     Keyed by source path; the values are tar archives. Insertion order is the order
@@ -100,10 +119,19 @@ async def collect(
         collected[source] = archive
 
     logger.debug("collected artifact roots: %s", list(collected))
+
+    from verifiers.v1.utils.artifact_sink import default_sink
+
+    if (sink := default_sink()) is not None:
+        # Payloads move to the sink; state keeps fixed-size refs. Same keys,
+        # same restore flow — only the residency changes.
+        return await sink.store(collected, trace_id=trace_id)
     return collected
 
 
-async def restore(runtime: Runtime, collected: dict[str, bytes | None]) -> None:
+async def restore(
+    runtime: Runtime, collected: dict[str, bytes | ArtifactRef | None]
+) -> None:
     """Extract `collected` in `runtime` at the original absolute paths."""
     if not collected:
         return
@@ -122,6 +150,12 @@ async def restore(runtime: Runtime, collected: dict[str, bytes | None]) -> None:
     for root, archive in collected.items():
         if archive is None:
             continue
+        if isinstance(archive, ArtifactRef):
+            # Resolve one ref at a time: at most one archive is in memory,
+            # and only for the duration of its write into the box.
+            from verifiers.v1.utils.artifact_sink import sink_at
+
+            archive = await sink_at(archive.sink_uri).load(archive)
         path = f"/tmp/vf-artifact-{uuid.uuid4().hex}.tar"
         await runtime.write(path, archive)
         await _run(

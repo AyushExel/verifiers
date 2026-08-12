@@ -114,9 +114,11 @@ from verifiers.v1.types import (
     Usage,
     UserMessage,
 )
+from verifiers.v1.utils.artifact_sink import LanceArtifactSink
 from verifiers.v1.utils.artifacts import (
     ARTIFACTS_DIR,
     Artifact,
+    ArtifactRef,
     collect,
     restore,
 )
@@ -311,6 +313,8 @@ __all__ = [  # noqa: RUF022 - grouped by public API area
     # grading artifacts
     "ARTIFACTS_DIR",
     "Artifact",
+    "ArtifactRef",
+    "LanceArtifactSink",
     "collect",
     "restore",
     # scoring

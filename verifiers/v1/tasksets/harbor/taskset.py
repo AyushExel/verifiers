@@ -205,7 +205,9 @@ class HarborTask(Task[HarborData]):
                     f"collect hook failed (exit {result.exit_code}): "
                     f"{hook.command}\n{detail}"
                 )
-        trace.state.artifacts = await collect(runtime, self.data.artifacts)
+        trace.state.artifacts = await collect(
+            runtime, self.data.artifacts, trace_id=trace.id
+        )
 
     def graded_elsewhere(self) -> "HarborTask":
         """A copy whose `solved` records nothing here: the harbor env grades this
