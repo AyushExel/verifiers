@@ -54,6 +54,15 @@ class LanceArtifactSink:
 
     def __init__(self, uri: str):
         self.uri = uri
+        self._gate: asyncio.Semaphore | None = None
+
+    def _store_gate(self) -> asyncio.Semaphore:
+        # Building the Arrow table + committing copies the payload once; a burst
+        # of finishing rollouts would multiply that by its concurrency. Two
+        # in-flight stores keep the transient bounded while overlapping IO.
+        if self._gate is None:
+            self._gate = asyncio.Semaphore(2)
+        return self._gate
 
     def _schema(self):
         import lance
@@ -102,7 +111,8 @@ class LanceArtifactSink:
             }
             for source, archive in collected.items()
         ]
-        await asyncio.to_thread(self._append, rows)
+        async with self._store_gate():
+            await asyncio.to_thread(self._append, rows)
         return {
             source: (
                 ArtifactRef(
