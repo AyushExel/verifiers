@@ -50,6 +50,12 @@ class TaskConfig(BaseConfig):
     """Weighted rewards `(task, trace, runtime) -> float` plugged by name, merged with
     the task's `@vf.reward` methods."""
 
+    artifact_sink: str | None = None
+    """Durable store for collected artifacts. A directory path keeps archives plus a
+    per-trace `manifest.json` there; `pkg.module:factory` (optionally `?args`) plugs
+    an external `ArtifactSink`. Unset retains archive bytes on `trace.state.artifacts`
+    (grading transport only, nothing persisted)."""
+
     @model_validator(mode="before")
     @classmethod
     def _resolve_judges(cls, data):

@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from verifiers.v1.utils.aio import run_shielded
+from verifiers.v1.utils.artifact_sink import ArtifactRef, ArtifactSink, load_sink
+
 if TYPE_CHECKING:
     from verifiers.v1.runtimes import Runtime
 
@@ -33,8 +36,12 @@ class Artifact(BaseModel):
 
 
 async def collect(
-    runtime: Runtime, artifacts: list[Artifact] | None = None
-) -> dict[str, bytes | None]:
+    runtime: Runtime,
+    artifacts: list[Artifact] | None = None,
+    *,
+    sink: ArtifactSink | None = None,
+    trace_id: str | None = None,
+) -> dict[str, bytes | ArtifactRef | None]:
     """Tar the convention dir and every declared path out of `runtime`.
 
     Keyed by source path; the values are tar archives. Insertion order is the order
@@ -45,6 +52,11 @@ async def collect(
     implicit convention sweep is exempt — most tasks never write there.
 
     Each source is archived separately so its exclude patterns stay local.
+
+    With a `sink`, each archive is stored durably under `trace_id` as it is read
+    and the value is its `ArtifactRef` instead of the bytes, so nothing is
+    retained in memory and outputs stay inspectable after the run; absent optional
+    sources are recorded in the sink's manifest and stay `None`.
     """
     # Resolve relative sources against the runtime workdir. Joining also normalises
     # `/work/` to `/work`, so one tree cannot key two entries (the source is both the
@@ -83,13 +95,18 @@ async def collect(
                 )
             entries.append(artifact)
 
-    collected: dict[str, bytes | None] = {}
+    if sink is not None and trace_id is None:
+        trace_id = uuid.uuid4().hex
+
+    collected: dict[str, bytes | ArtifactRef | None] = {}
     budget = MAX_ARTIFACT_BYTES
     for artifact in entries:
         source = artifact.source
         exists = f"test -e {shlex.quote(source)} || test -L {shlex.quote(source)}"
         if (await runtime.run(["sh", "-c", exists], {})).exit_code != 0:
             if not artifact.required:
+                if sink is not None:
+                    await run_shielded(sink.put(trace_id, source, None))
                 collected[source] = None
                 continue
             raise RuntimeError(
@@ -97,14 +114,25 @@ async def collect(
             )
         archive = await _tar_out(runtime, artifact, budget)
         budget -= len(archive)
-        collected[source] = archive
+        if sink is None:
+            collected[source] = archive
+        else:
+            # Shielded like episode output: a cancelled rollout must not leave a
+            # torn archive behind a manifest entry.
+            collected[source] = await run_shielded(sink.put(trace_id, source, archive))
 
     logger.debug("collected artifact roots: %s", list(collected))
     return collected
 
 
-async def restore(runtime: Runtime, collected: dict[str, bytes | None]) -> None:
-    """Extract `collected` in `runtime` at the original absolute paths."""
+async def restore(
+    runtime: Runtime, collected: dict[str, bytes | ArtifactRef | None]
+) -> None:
+    """Extract `collected` in `runtime` at the original absolute paths.
+
+    Values are raw tar bytes or `ArtifactRef`s; refs are fetched back from their
+    sink (verified against the recorded digest) just before extraction.
+    """
     if not collected:
         return
     # Restoring into the subprocess runtime would extract absolute paths onto the
@@ -119,9 +147,17 @@ async def restore(runtime: Runtime, collected: dict[str, bytes | None]) -> None:
     # symlink the image left at the target.
     roots = " ".join(shlex.quote(root) for root in collected)
     await _run(runtime, f"rm -rf -- {roots}", "clear artifact roots")
+    sinks: dict[str, ArtifactSink] = {}
     for root, archive in collected.items():
         if archive is None:
             continue
+        if isinstance(archive, ArtifactRef):
+            # Build each distinct sink once: setdefault would evaluate load_sink
+            # eagerly per ref, re-opening an external store (e.g. a dataset) every
+            # time.
+            if (sink := sinks.get(archive.sink)) is None:
+                sink = sinks[archive.sink] = load_sink(archive.sink)
+            archive = await sink.get(archive)
         path = f"/tmp/vf-artifact-{uuid.uuid4().hex}.tar"
         await runtime.write(path, archive)
         await _run(

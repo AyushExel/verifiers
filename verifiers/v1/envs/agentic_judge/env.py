@@ -125,7 +125,7 @@ class JudgeTask(vf.Task):
         self,
         data: vf.TaskData,
         files: dict[str, bytes],
-        artifacts: dict[str, bytes | None],
+        artifacts: dict[str, bytes | vf.ArtifactRef | None],
     ) -> None:
         super().__init__(data)
         self.files = files

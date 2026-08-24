@@ -39,6 +39,7 @@ from verifiers.v1.runtimes import Runtime
 from verifiers.v1.task import Task, TaskData, TaskResources, TaskTimeout
 from verifiers.v1.taskset import Taskset
 from verifiers.v1.trace import Trace
+from verifiers.v1.utils.artifact_sink import load_sink
 from verifiers.v1.utils.artifacts import Artifact, collect
 from verifiers.v1.utils.decorators import reward
 
@@ -246,7 +247,10 @@ class HarborTask(Task[HarborData]):
                     f"collect hook failed (exit {result.exit_code}): "
                     f"{hook.command}\n{detail}"
                 )
-        trace.state.artifacts = await collect(runtime, self.data.artifacts)
+        sink = load_sink(spec) if (spec := self.config.artifact_sink) else None
+        trace.state.artifacts = await collect(
+            runtime, self.data.artifacts, sink=sink, trace_id=trace.id
+        )
 
     def graded_elsewhere(self) -> "HarborTask":
         """A copy whose `solved` records nothing here: the harbor env grades this
